@@ -1,6 +1,6 @@
 # ThingsPanel 停车占用快照接入
 
-只读接入上游提供的停车场全量快照，发现停车场并上报容量、占用、余位和快照状态。每个停车场对应一个 ThingsPanel 设备。
+接入上游提供的停车场全量快照，发现停车场并上报容量、占用、余位和快照状态。每个停车场对应一个 ThingsPanel 设备。
 
 ## 支持范围
 
@@ -10,7 +10,7 @@
 | 发现 | 读取快照中的停车场 ID 和名称 |
 | 遥测 | 容量、占用、余位、来源状态、快照时间、快照年龄和异常标记 |
 | 数据校验 | 余位核对、超容量、负数、重复 ID、快照过期和未来时间检查 |
-| 操作范围 | 只读，无车牌、车辆身份、车道、相机、道闸、支付或控制 |
+| 操作范围 | 默认只读，可显式启用版本化参考服务的车位预留与取消 |
 | 厂商兼容 | 尚未实现厂商 API 适配 |
 
 APDS 4.1 是停车数据模型和 API 规范。公开 API 有停车地点与观察记录接口，但没有通用实时占用和余位快照读取端点。因此本插件不会把标准化 JSON 接口描述为 APDS 或某个厂商 API。许可和核验链接见 [THIRD_PARTY.md](THIRD_PARTY.md)。
@@ -51,7 +51,7 @@ APDS 4.1 是停车数据模型和 API 规范。公开 API 有停车地点与观�
 |---|---|
 | `capacity` | 停车位总量，源数据提供时输出 |
 | `occupied` | 已占用数量，源数据提供时输出 |
-| `available` | 有容量和占用量时按 `capacity - occupied` 计算；若缺少其中任一值，则采用来源余位 |
+| `available` | 有容量和占用量时按 `capacity - occupied - reserved`（未提供 reserved 时按 0） 计算；若缺少其中任一值，则采用来源余位 |
 | `observed_at` | 来源快照时间，UTC RFC 3339 |
 | `snapshot_age_seconds` | 快照年龄秒数 |
 | `snapshot_stale` | 年龄超过配置阈值时为 true |
@@ -62,20 +62,13 @@ APDS 4.1 是停车数据模型和 API 规范。公开 API 有停车地点与观�
 
 ## 安全与数据边界
 
-插件只读取标准化快照并发布绑定设备的 MQTT 遥测。没有车辆标识或车牌字段。API 密钥放在租户接入配置中，不应写入安装清单、镜像或样例文件。建议使用 HTTPS 保护跨网络传输。平台托管身份和设备 MQTT 凭据由 ThingsPanel SDK 处理。
+默认只读取标准化快照并发布绑定设备的 MQTT 遥测。启用管理契约后，可对已绑定停车场执行预留与取消。没有车辆标识或车牌字段。API 密钥放在租户接入配置中，不应写入安装清单、镜像或样例文件。建议使用 HTTPS 保护跨网络传输。平台托管身份和设备 MQTT 凭据由 ThingsPanel SDK 处理。
 
-## 本地运行与测试
+## 开发检查
 
-需要 Go 1.22 或更高版本。
-
-单元测试与静态检查：
-
-```bash
-GOMAXPROCS=2 go test -p 1 ./...
-GOMAXPROCS=2 go vet -p 1 ./...
+```sh
+go test ./...
 ```
-
-
 
 ## 排障
 
@@ -89,3 +82,26 @@ GOMAXPROCS=2 go vet -p 1 ./...
 ## 许可
 
 本目录新增代码采用 MIT，见 [LICENSE](LICENSE)。第三方来源和许可核对见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+
+## 可选停车管理
+
+接入点设置 `enable_control=true` 并选择 `management_contract=parking-management-v1` 后，连接器用已绑定设备凭据订阅 `plugin/parking-occupancy/devices/command/<平台device_number>/+`。载荷采用下例。目标停车场和地址来自绑定配置，命令参数不接受任意地址或其他停车场。
+
+```json
+{"method":"reserve","params":{"reservation_id":"demo-1","spaces":3}}
+```
+
+```json
+{"method":"cancel_reservation","params":{"reservation_id":"demo-1"}}
+```
+
+`reservation_id` 允许 1 至 100 个字母、数字及 `_.:-`，spaces 为 1 至 1000 的整数。响应发布至 `devices/command/response/<message_id>`。result 为 0 表示写入后已独立查询预约状态并读取停车快照，失败或未确认返回 1。相同消息 ID 在当前进程中被拒绝，相同预约编号与相同数量的重复预留由参考服务幂等处理，参数冲突返回 409。取消后保留预约记录，重复取消幂等成功。
+
+自定义参考契约在配置地址下提供以下路径，版本为 v1。
+
+- `PUT /v1/parking/management/facilities/{facility_id}/reservations/{reservation_id}`，JSON 请求体为 `{"spaces":3}`。
+- `DELETE` 同一路径取消预约。
+- `GET` 同一路径独立返回 `{"spaces":3,"status":"active"}` 或 cancelled 状态。
+- `GET /v1/parking/snapshots` 继续提供全量快照，增加整数 `reserved`。余位等于容量减占用减有效预留数。
+
+管理路径成功返回 HTTP 200。参考服务内存保存状态，重启清空，适合开发验证。生产适配层需要持久化预约记录和原子容量约束。此契约由本项目定义，与真实厂商 API 的对接需要单独实现。

@@ -2,11 +2,11 @@ apiVersion: device-connector/v1alpha1
 kind: DeviceConnectorManifest
 metadata:
   name: parking-occupancy
-  displayName: "停车占用快照只读接入"
+  displayName: "停车快照与参考预约管理"
   connectorKey: parking-occupancy
-  version: "0.1.0"
+  version: "1.1.0"
 spec:
-  image: parking-occupancy:0.1.0
+  image: ghcr.io/thingspanel/thingspanel-connector-parking-occupancy:1.1.0
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/parking-occupancy/"

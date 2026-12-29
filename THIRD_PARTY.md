@@ -12,3 +12,5 @@
 - Eclipse Paho MQTT Go <https://github.com/eclipse-paho/paho.mqtt.golang/tree/v1.5.0>
 
 本目录新增适配代码按独立 MIT 许可发布。它没有把 APDS 的 MIT 授权当作厂商停车 API 授权，也没有为任何厂商接口添加未核实字段。
+
+控制契约参考公开资料重新核对 <https://github.com/parkingdata/spec> 的 APDS 4.1 README，其中说明业务计算逻辑由实现方定义。本模块独立定义 parking-management-v1，未复制 APDS 文档、样例或代码，未声明 APDS 预约接口兼容。控制桥按照 Kit DALI 与本地 homematic 的设备专属主题和 ACK 行为独立编写，保留本模块 MIT 许可。

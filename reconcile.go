@@ -70,6 +70,13 @@ func reconcileOnce(ctx context.Context, platform *sdk.PlatformClient, h *handler
 			for k, v := range parseMap(dev["protocol_config"]) {
 				cfg[k] = v
 			}
+			cfg["enable_control"] = voucher["enable_control"]
+			cfg["management_contract"] = voucher["management_contract"]
+			cfg["base_url"] = voucher["base_url"]
+			cfg["api_key"] = voucher["api_key"]
+			if dev["enabled"] == false || dev["active"] == false {
+				cfg["enable_control"] = false
+			}
 			if n, _ := dev["device_number"].(string); n != "" {
 				cfg["device_number"] = n
 			}

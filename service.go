@@ -21,6 +21,7 @@ import (
 type FacilitySnapshot struct {
 	ID         string    `json:"id"`
 	Name       string    `json:"name"`
+	Reserved   *int      `json:"reserved,omitempty"`
 	Capacity   *int      `json:"capacity,omitempty"`
 	Occupied   *int      `json:"occupied,omitempty"`
 	Available  *int      `json:"available,omitempty"`
@@ -30,6 +31,7 @@ type FacilitySnapshot struct {
 
 type normalizedSnapshot struct {
 	DeviceNumber string
+	FacilityID   string
 	Name         string
 	Values       map[string]any
 }
@@ -93,6 +95,14 @@ func normalizeSnapshot(s FacilitySnapshot, now time.Time, staleAfter time.Durati
 	}
 	v := map[string]any{"observed_at": s.ObservedAt.UTC().Format(time.RFC3339Nano), "snapshot_stale": now.Sub(s.ObservedAt) > staleAfter, "snapshot_age_seconds": int64(now.Sub(s.ObservedAt).Seconds())}
 	anomalies := []string{}
+	reserved := 0
+	if s.Reserved != nil {
+		reserved = *s.Reserved
+		if reserved < 0 {
+			return normalizedSnapshot{}, fmt.Errorf("reserved cannot be negative")
+		}
+		v["reserved"] = reserved
+	}
 	if s.ObservedAt.After(now.Add(time.Minute)) {
 		anomalies = append(anomalies, "observed_at_in_future")
 	}
@@ -103,14 +113,14 @@ func normalizeSnapshot(s FacilitySnapshot, now time.Time, staleAfter time.Durati
 		v["occupied"] = *s.Occupied
 	}
 	if s.Capacity != nil && s.Occupied != nil {
-		if *s.Occupied > *s.Capacity {
+		if *s.Occupied+reserved > *s.Capacity {
 			anomalies = append(anomalies, "occupied_exceeds_capacity")
 		} else {
-			v["available"] = *s.Capacity - *s.Occupied
+			v["available"] = *s.Capacity - *s.Occupied - reserved
 		}
 	}
 	if s.Available != nil {
-		if s.Capacity != nil && s.Occupied != nil && *s.Available != *s.Capacity-*s.Occupied {
+		if s.Capacity != nil && s.Occupied != nil && *s.Available != *s.Capacity-*s.Occupied-reserved {
 			anomalies = append(anomalies, "available_mismatch")
 		}
 		if s.Capacity == nil || s.Occupied == nil {
@@ -132,7 +142,7 @@ func normalizeSnapshot(s FacilitySnapshot, now time.Time, staleAfter time.Durati
 	if name == "" {
 		name = id
 	}
-	return normalizedSnapshot{DeviceNumber: deviceNumber(id), Name: name, Values: v}, nil
+	return normalizedSnapshot{FacilityID: id, DeviceNumber: deviceNumber(id), Name: name, Values: v}, nil
 }
 
 func normalizeSnapshots(items []FacilitySnapshot, now time.Time, staleAfter time.Duration) ([]normalizedSnapshot, error) {
@@ -167,10 +177,12 @@ func newHandler(info sdk.ConnectorInfo) *handler {
 }
 func (h *handler) FormConfig(context.Context) (sdk.FormConfig, error) {
 	return sdk.FormConfig{Schema: map[string]any{"type": "object", "title": "停车快照数据源", "properties": map[string]any{
+		"enable_control":      map[string]any{"type": "boolean", "title": "允许预留和取消", "default": false},
+		"management_contract": map[string]any{"type": "string", "title": "管理契约", "enum": []string{"parking-management-v1"}},
 		"base_url":            map[string]any{"type": "string", "title": "标准化快照服务地址", "description": "提供 GET /v1/parking/snapshots 的数据源地址"},
 		"api_key":             map[string]any{"type": "string", "title": "API 密钥（可选）", "inputType": "password"},
 		"stale_after_seconds": map[string]any{"type": "integer", "title": "快照过期阈值（秒）", "default": 300, "minimum": 1},
-	}, "required": []string{"base_url"}, "x-order": []string{"base_url", "api_key", "stale_after_seconds"}}}, nil
+	}, "required": []string{"base_url"}, "x-order": []string{"base_url", "api_key", "stale_after_seconds", "management_contract", "enable_control"}}}, nil
 }
 func (h *handler) FormConfigFor(ctx context.Context, req sdk.FormConfigRequest) (sdk.FormConfig, error) {
 	if req.FormType == "CFG" {
@@ -204,7 +216,7 @@ func (h *handler) ListDevices(ctx context.Context, req sdk.DeviceListRequest) (s
 	}
 	list := make([]sdk.DiscoveredDevice, 0, len(normalized))
 	for _, s := range normalized {
-		list = append(list, sdk.DiscoveredDevice{DeviceName: s.Name, DeviceNumber: s.DeviceNumber, Description: "停车场占用与余位快照（只读）", ProtocolConfig: marshal(map[string]any{"facility_id": strings.TrimPrefix(s.DeviceNumber, "park-")}), AdditionalInfo: marshal(s.Values)})
+		list = append(list, sdk.DiscoveredDevice{DeviceName: s.Name, DeviceNumber: s.DeviceNumber, Description: "停车场占用与余位快照（只读）", ProtocolConfig: marshal(map[string]any{"facility_id": s.FacilityID}), AdditionalInfo: marshal(s.Values)})
 	}
 	page, size := req.Page, req.PageSize
 	if page < 1 {
@@ -239,6 +251,10 @@ func (h *handler) OnDeviceAdd(_ context.Context, r sdk.DeviceAddRequest) error {
 func (h *handler) OnConfigUpdate(_ context.Context, r sdk.ConfigUpdateRequest) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if c := h.clients[r.DeviceID]; c != nil {
+		c.Disconnect(100)
+		delete(h.clients, r.DeviceID)
+	}
 	h.bound[r.DeviceID] = clone(r.DeviceConfig)
 	return nil
 }
@@ -377,6 +393,8 @@ func (h *handler) mqttClient(deviceID, token string) mqtt.Client {
 		return nil
 	}
 	h.clients[deviceID] = c
+	cfg := clone(h.bound[deviceID])
+	go h.subscribeControl(c, deviceID, cfg)
 	return c
 }
 func value(m map[string]any, k string) string {
@@ -415,9 +433,8 @@ func durationSeconds(v any, fallback int) time.Duration {
 // boundSnapshot resolves the source facility independently of the platform-assigned device number.
 func boundSnapshot(byNumber map[string]normalizedSnapshot, facilityID, platformDeviceNumber string) (normalizedSnapshot, bool) {
 	if strings.TrimSpace(facilityID) != "" {
-		if snapshot, ok := byNumber[deviceNumber(facilityID)]; ok {
-			return snapshot, true
-		}
+		snapshot, ok := byNumber[deviceNumber(facilityID)]
+		return snapshot, ok
 	}
 	if strings.TrimSpace(platformDeviceNumber) != "" {
 		snapshot, ok := byNumber[platformDeviceNumber]
