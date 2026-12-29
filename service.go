@@ -60,18 +60,18 @@ func (c *serviceClient) snapshots(ctx context.Context) ([]FacilitySnapshot, erro
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &readFailure{Category: "network"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("snapshot source returned %s", resp.Status)
+		return nil, &readFailure{Category: "http", Status: resp.StatusCode}
 	}
 	var out struct {
 		Facilities []FacilitySnapshot `json:"facilities"`
 	}
 	dec := json.NewDecoder(resp.Body)
 	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode normalized parking snapshots: %w", err)
+		return nil, decodeFailure(err)
 	}
 	return out.Facilities, nil
 }

@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	mqtt "github.com/eclipse/paho.mqtt.golang"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -117,8 +119,8 @@ func (h *handler) control(ctx context.Context, id string, cfg map[string]any, bo
 		Status string `json:"status"`
 		Spaces int    `json:"spaces"`
 	}
-	if err = c.management(ctx, http.MethodGet, path, nil, &state); err != nil {
-		return nil, fmt.Errorf("reservation readback unconfirmed")
+	if err = retryReadback(ctx, "reservation", func(attempt context.Context) error { return c.management(attempt, http.MethodGet, path, nil, &state) }); err != nil {
+		return nil, fmt.Errorf("reservation readback unconfirmed: %w", err)
 	}
 	want := "active"
 	if cmd.Method == "cancel_reservation" {
@@ -127,9 +129,10 @@ func (h *handler) control(ctx context.Context, id string, cfg map[string]any, bo
 	if state.Status != want || (want == "active" && state.Spaces != cmd.Params.Spaces) {
 		return nil, fmt.Errorf("reservation readback mismatch")
 	}
-	items, err := c.snapshots(ctx)
+	var items []FacilitySnapshot
+	err = retryReadback(ctx, "snapshot", func(attempt context.Context) error { var e error; items, e = c.snapshots(attempt); return e })
 	if err != nil {
-		return nil, fmt.Errorf("snapshot readback unconfirmed")
+		return nil, fmt.Errorf("snapshot readback unconfirmed: %w", err)
 	}
 	for _, s := range items {
 		if s.ID == facility {
@@ -150,14 +153,60 @@ func (c *serviceClient) management(ctx context.Context, method, path string, bod
 	}
 	resp, e := c.http.Do(req)
 	if e != nil {
-		return fmt.Errorf("management request failed")
+		return &readFailure{Category: "network"}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("management request rejected (%d)", resp.StatusCode)
+		return &readFailure{Category: "http", Status: resp.StatusCode}
 	}
 	if out != nil {
-		return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
+		if e := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); e != nil {
+			return decodeFailure(e)
+		}
 	}
 	return nil
+}
+
+// Only independent reads use this retry loop. Mutation requests never enter it.
+type readFailure struct {
+	Category string
+	Status   int
+}
+
+func (e *readFailure) Error() string {
+	return fmt.Sprintf("category=%s status=%d", e.Category, e.Status)
+}
+func decodeFailure(e error) error {
+	if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) || errors.Is(e, context.DeadlineExceeded) {
+		return &readFailure{Category: "network"}
+	}
+	return &readFailure{Category: "decode"}
+}
+func retryReadback(ctx context.Context, stage string, read func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var last error
+	for i := 0; i < 3; i++ {
+		attempt, done := context.WithTimeout(ctx, 600*time.Millisecond)
+		last = read(attempt)
+		done()
+		if last == nil {
+			return nil
+		}
+		var failure *readFailure
+		if !errors.As(last, &failure) {
+			failure = &readFailure{Category: "read"}
+		}
+		slog.Warn("parking independent read failed", "stage", stage, "attempt", i+1, "category", failure.Category, "status", failure.Status)
+		transient := failure.Category == "network" || (failure.Category == "http" && (failure.Status == 500 || failure.Status == 502 || failure.Status == 503 || failure.Status == 504))
+		if !transient || i == 2 {
+			return last
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("category=deadline status=0")
+		case <-time.After(time.Duration(i+1) * 100 * time.Millisecond):
+		}
+	}
+	return last
 }

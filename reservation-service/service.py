@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import logging
 
 ATOM = re.compile(r'[A-Za-z0-9_.:-]{1,100}')
 
@@ -28,9 +29,13 @@ class Store:
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
-        db.execute('PRAGMA synchronous=FULL')
-        db.execute('PRAGMA busy_timeout=10000')
-        return db
+        try:
+            db.execute('PRAGMA busy_timeout=10000')
+            db.execute('PRAGMA synchronous=FULL')
+            return db
+        except sqlite3.Error:
+            db.close()
+            raise
 
     def execute(self, method, rid=None, spaces=None):
         db = self.connect()
@@ -101,8 +106,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(400, {'error': 'invalid request'})
         try:
             self.reply(*self.server.store.execute(self.command, rid, spaces))
-        except sqlite3.Error:
-            self.reply(503, {'error': 'storage unavailable; read back before retrying'})
+        except sqlite3.Error as error:
+            # Fixed SQLite category/code only, no SQL, URL, keys or request body.
+            logging.warning("parking_storage_failure operation=%s category=%s code=%s", self.command, getattr(error,"sqlite_errorname","SQLITE_ERROR"),getattr(error,"sqlite_errorcode",0))
+            self.reply(503, {'error': 'storage unavailable; read back before retrying', 'category': getattr(error,"sqlite_errorname","SQLITE_ERROR"), 'code':getattr(error,"sqlite_errorcode",0)})
 
     do_GET = dispatch
     do_PUT = dispatch

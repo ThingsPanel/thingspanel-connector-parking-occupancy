@@ -4,9 +4,9 @@ metadata:
   name: parking-occupancy
   displayName: "停车快照与持久化预约管理"
   connectorKey: parking-occupancy
-  version: "1.1.1"
+  version: "1.1.2"
 spec:
-  image: ghcr.io/thingspanel/thingspanel-connector-parking-occupancy:1.1.1
+  image: ghcr.io/thingspanel/thingspanel-connector-parking-occupancy:1.1.2
   httpPort: 9001
   healthCheckPath: /health
   mqttTopicPrefix: "plugin/parking-occupancy/"

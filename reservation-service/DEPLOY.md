@@ -1,4 +1,4 @@
-# 停车管理适配服务 1.1.1
+# 停车管理适配服务 1.1.2
 
 服务实现本项目 `parking-management-v1` 契约，Python 3.12 标准库即可运行。每个实例管理一个停车场的预约账本。容量和占用由部署配置确定，本服务没有连接车辆进出系统，接入实际项目时需由该系统提供可信库存更新。未验证任何厂商接口。
 
@@ -16,13 +16,13 @@ python3 -B reservation-service/service.py
 ## 容器部署样例
 
 ```sh
-docker build -t parking-management:1.1.1 reservation-service
+docker build -t parking-management:1.1.2 reservation-service
 docker volume create parking-management-data
 docker run --name parking-management --restart unless-stopped \
   --network YOUR_NETWORK --network-alias parking-management \
   -v parking-management-data:/data \
   -e PARKING_API_KEY -e CAPACITY=286 -e OCCUPIED=173 \
-  parking-management:1.1.1
+  parking-management:1.1.2
 ```
 
 以上为供部署方执行的样例，本次没有运行 Docker。镜像使用 UID 10001，持久目录需允许该 UID 写入。挂载整个 `/data`，SQLite 的主数据库和 WAL 文件需要位于同一个本地持久卷。不要把 WAL 数据库放在网络文件系统。多个停车场分别使用独立实例、独立卷和不同 FACILITY_ID。

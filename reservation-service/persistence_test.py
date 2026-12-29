@@ -35,8 +35,13 @@ def main():
   try:
    boot()
    assert request('PUT',root+'denied',{'spaces':1},key='wrong')[0]==401
+   def reserve_and_immediate_read(i):
+    result=request('PUT',root+f'r{i}',{'spaces':1})
+    if result[0]==200:
+     assert request('GET',root+f'r{i}')[1]=={'spaces':1,'status':'active'}
+    return result
    with ThreadPoolExecutor(max_workers=20) as pool:
-    replies=list(pool.map(lambda i:request('PUT',root+f'r{i}',{'spaces':1}),range(20)))
+    replies=list(pool.map(reserve_and_immediate_read,range(20)))
    assert sum(code==200 for code,_ in replies)==7,replies
    active=[f'r{i}' for i,(code,_) in enumerate(replies) if code==200]
    assert request('GET','/v1/parking/snapshots')[1]['facilities'][0]['available']==0

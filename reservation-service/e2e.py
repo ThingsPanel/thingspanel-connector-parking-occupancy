@@ -92,8 +92,23 @@ with ExitStack() as stack:
     threading.Thread(target=fixture.serve_forever, daemon=True).start()
     platform_url = f"http://127.0.0.1:{fixture.server_port}"
     sim_port=free_port()
-    start(stack,"python3","-B",str(MODULE / "reservation-service/service.py"),env=dict(os.environ,PORT=str(sim_port),PARKING_DB=str(temp / "state.sqlite3")),stdout=subprocess.DEVNULL)
+    simulator = start(stack,"python3","-B",str(MODULE / "reservation-service/service.py"),env=dict(os.environ,PORT=str(sim_port),PARKING_DB=str(temp / "state.sqlite3")),stdout=subprocess.DEVNULL)
     source_url=f"http://127.0.0.1:{sim_port}"
+    # Discovery is permitted only after the actual upstream returns the expected
+    # inventory. Waiting for connector health alone does not prove source readiness.
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if simulator.poll() is not None:
+            raise RuntimeError("parking upstream exited before becoming ready")
+        try:
+            facilities = http_json(source_url + "/v1/parking/snapshots").get("facilities", [])
+            if len(facilities) == 1 and facilities[0].get("id") == "campus-1229-parking-occupancy" and facilities[0].get("capacity") == 286:
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("parking upstream snapshot did not become ready within 8 seconds")
 
     broker_port = free_port()
     broker_conf = temp / "mosquitto.conf"
