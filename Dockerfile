@@ -1,13 +1,15 @@
-FROM golang:1.22-alpine AS build
+FROM golang:1.26-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app .
-
-FROM alpine:3.20
-RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
-COPY --from=build /out/app /app
-USER 10001
-EXPOSE 9001 8080
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/connector .
+RUN mkdir -p /out/licenses && cp -R licenses/. /out/licenses/ && if [ -d third_party ]; then cp -R third_party /out/licenses/; fi && for f in LICENSE LICENSES.md LICENSE_SCOPE.md NOTICE NOTICE.md THIRD_PARTY.md THIRD_PARTY_LICENSES.md THIRD_PARTY_NOTICES.md; do if [ -f "$f" ]; then cp "$f" /out/licenses/; fi; done
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/licenses /licenses
+COPY --from=build /out/connector /app
+USER 10001:10001
+ENV CONNECTOR_LISTEN_ADDR=:9001
+EXPOSE 9001
 ENTRYPOINT ["/app"]
