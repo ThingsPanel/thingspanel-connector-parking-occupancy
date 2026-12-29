@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -308,11 +309,13 @@ func (h *handler) publishTelemetry(ctx context.Context) {
 		}
 		items, err := client.snapshots(ctx)
 		if err != nil {
+			slog.Warn("parking snapshot read failed", "error", err)
 			continue
 		}
 		threshold := durationSeconds(cfg["stale_after_seconds"], 300)
 		snaps, err := normalizeSnapshots(items, time.Now(), threshold)
 		if err != nil {
+			slog.Warn("parking snapshot validation failed", "error", err)
 			continue
 		}
 		byNum := map[string]normalizedSnapshot{}
@@ -321,23 +324,34 @@ func (h *handler) publishTelemetry(ctx context.Context) {
 		}
 		for _, id := range ids {
 			deviceCfg := configs[id]
-			num := value(deviceCfg, "device_number")
-			if num == "" {
-				num = "park-" + value(deviceCfg, "facility_id")
-			}
-			s, ok := byNum[num]
+			facilityID := value(deviceCfg, "facility_id")
+			s, ok := boundSnapshot(byNum, facilityID, value(deviceCfg, "device_number"))
 			if !ok {
+				slog.Warn("bound parking facility missing from snapshot", "device_id", id, "facility_id", facilityID)
 				continue
 			}
-			if m := h.mqttClient(id, tokens[id]); m != nil {
+			m := h.mqttClient(id, tokens[id])
+			if m == nil {
+				slog.Warn("parking telemetry MQTT connection unavailable", "device_id", id)
+				continue
+			}
+			{
 				p, e := json.Marshal(s.Values)
 				if e != nil {
 					continue
 				}
 				t := m.Publish("devices/telemetry", 0, false, p)
-				if t.WaitTimeout(5*time.Second) && t.Error() == nil {
-					st := m.Publish("devices/status/"+id, 0, false, []byte("1"))
-					st.WaitTimeout(5 * time.Second)
+				if !t.WaitTimeout(5 * time.Second) {
+					slog.Warn("parking telemetry publish timed out", "device_id", id)
+					continue
+				}
+				if t.Error() != nil {
+					slog.Warn("parking telemetry publish failed", "device_id", id, "error", t.Error())
+					continue
+				}
+				st := m.Publish("devices/status/"+id, 0, false, []byte("1"))
+				if !st.WaitTimeout(5*time.Second) || st.Error() != nil {
+					slog.Warn("parking status publish failed", "device_id", id, "error", st.Error())
 				}
 			}
 		}
@@ -396,4 +410,18 @@ func durationSeconds(v any, fallback int) time.Duration {
 		return time.Duration(n) * time.Second
 	}
 	return time.Duration(fallback) * time.Second
+}
+
+// boundSnapshot resolves the source facility independently of the platform-assigned device number.
+func boundSnapshot(byNumber map[string]normalizedSnapshot, facilityID, platformDeviceNumber string) (normalizedSnapshot, bool) {
+	if strings.TrimSpace(facilityID) != "" {
+		if snapshot, ok := byNumber[deviceNumber(facilityID)]; ok {
+			return snapshot, true
+		}
+	}
+	if strings.TrimSpace(platformDeviceNumber) != "" {
+		snapshot, ok := byNumber[platformDeviceNumber]
+		return snapshot, ok
+	}
+	return normalizedSnapshot{}, false
 }

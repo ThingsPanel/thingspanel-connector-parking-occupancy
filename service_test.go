@@ -83,3 +83,11 @@ func TestNormalizeSnapshotMarksFutureTimestamp(t *testing.T) {
 		t.Fatalf("unexpected future timestamp result: %#v", s.Values)
 	}
 }
+
+func TestBoundSnapshotUsesFacilityIDWhenPlatformAssignsInternalNumber(t *testing.T) {
+	want := normalizedSnapshot{DeviceNumber: "park-north-lot", Values: map[string]any{"occupied": 31}}
+	got, ok := boundSnapshot(map[string]normalizedSnapshot{"park-north-lot": want}, "north-lot", "tp-device-82941")
+	if !ok || got.Values["occupied"] != 31 {
+		t.Fatalf("facility mapping failed for platform-internal number: %#v, %v", got, ok)
+	}
+}
