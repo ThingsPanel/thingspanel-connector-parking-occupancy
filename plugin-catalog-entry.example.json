@@ -1,6 +1,6 @@
 {
   "id": "parking-occupancy",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "kind": "service",
   "description": "Read-only normalized parking occupancy snapshots",
   "image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",

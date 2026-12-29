@@ -52,6 +52,10 @@
     "main.go",
     "plugin-catalog-entry.example.json",
     "reconcile.go",
+    "reservation-service/DEPLOY.md",
+    "reservation-service/Dockerfile",
+    "reservation-service/persistence_test.py",
+    "reservation-service/service.py",
     "service.go",
     "service_test.go"
   ]
