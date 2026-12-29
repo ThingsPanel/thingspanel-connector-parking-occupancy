@@ -1,0 +1,85 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+func ptr(v int) *int { return &v }
+func TestNormalizeSnapshotDerivesAndChecksAvailability(t *testing.T) {
+	now := time.Date(2026, 12, 29, 8, 0, 0, 0, time.UTC)
+	s, err := normalizeSnapshot(FacilitySnapshot{ID: "lot_a", Name: "A lot", Capacity: ptr(100), Occupied: ptr(72), Available: ptr(29), ObservedAt: now.Add(-time.Minute)}, now, 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.DeviceNumber != "park-lot-a" || s.Values["available"] != 28 || s.Values["anomaly"] != true || s.Values["snapshot_stale"] != false {
+		t.Fatalf("unexpected normalized snapshot: %#v", s)
+	}
+	codes, ok := s.Values["anomaly_codes"].([]string)
+	if !ok || len(codes) != 1 || codes[0] != "available_mismatch" {
+		t.Fatalf("unexpected anomalies: %#v", s.Values["anomaly_codes"])
+	}
+}
+func TestNormalizeSnapshotMarksStaleAndOutOfRange(t *testing.T) {
+	now := time.Now().UTC()
+	s, err := normalizeSnapshot(FacilitySnapshot{ID: "lot", Capacity: ptr(10), Occupied: ptr(12), ObservedAt: now.Add(-10 * time.Minute)}, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Values["snapshot_stale"] != true || s.Values["anomaly"] != true {
+		t.Fatalf("expected stale and anomaly flags: %#v", s.Values)
+	}
+	if _, ok := s.Values["available"]; ok {
+		t.Fatal("must not emit negative derived availability")
+	}
+}
+func TestNormalizeSnapshotsRejectsDuplicateAndNegativeCounts(t *testing.T) {
+	now := time.Now()
+	base := FacilitySnapshot{ID: "same", Capacity: ptr(1), Occupied: ptr(0), ObservedAt: now}
+	if _, err := normalizeSnapshots([]FacilitySnapshot{base, base}, now, time.Minute); err == nil {
+		t.Fatal("expected duplicate ID error")
+	}
+	base.Occupied = ptr(-1)
+	if _, err := normalizeSnapshot(base, now, time.Minute); err == nil {
+		t.Fatal("expected negative count error")
+	}
+}
+func TestServiceClientReadsDocumentedNormalizedEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/v1/parking/snapshots" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			t.Errorf("missing auth header")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"facilities":[{"id":"north","name":"North","capacity":20,"occupied":7,"available":13,"observed_at":"2026-12-29T08:00:00Z"}]}`))
+	}))
+	defer server.Close()
+	c, err := newServiceClient(map[string]any{"base_url": server.URL, "api_key": "test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := c.snapshots(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != "north" || *items[0].Occupied != 7 {
+		t.Fatalf("unexpected snapshot data: %#v", items)
+	}
+}
+
+func TestNormalizeSnapshotMarksFutureTimestamp(t *testing.T) {
+	now := time.Now().UTC()
+	s, err := normalizeSnapshot(FacilitySnapshot{ID: "lot", ObservedAt: now.Add(2 * time.Minute)}, now, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, ok := s.Values["anomaly_codes"].([]string)
+	if !ok || len(codes) != 1 || codes[0] != "observed_at_in_future" {
+		t.Fatalf("unexpected future timestamp result: %#v", s.Values)
+	}
+}
